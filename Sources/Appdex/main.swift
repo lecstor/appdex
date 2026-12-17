@@ -13,6 +13,27 @@ if let flag = CommandLine.arguments.firstIndex(of: "--search") {
     exit(0)
 }
 
+// `Appdex --login-item on|off|status` manages "Start at login" from a script.
+// Must be run from the installed bundle (the agent plist lives inside it).
+if let flag = CommandLine.arguments.firstIndex(of: "--login-item") {
+    let command = CommandLine.arguments.dropFirst(flag + 1).first ?? "status"
+    do {
+        switch command {
+        case "on": try LoginItem.setEnabled(true)
+        case "off": try LoginItem.setEnabled(false)
+        case "status": break
+        default:
+            print("usage: Appdex --login-item on|off|status")
+            exit(2)
+        }
+        print("login item: \(LoginItem.state)")
+        exit(0)
+    } catch {
+        print("login item: \(command) failed: \(error.localizedDescription) (now \(LoginItem.state))")
+        exit(1)
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

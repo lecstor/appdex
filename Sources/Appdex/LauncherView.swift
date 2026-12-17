@@ -36,6 +36,16 @@ struct LauncherView: View {
             Text("\(model.results.count)")
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.tertiary)
+            Button {
+                model.onOpenSettings?()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Settings (⌘,)")
+            .accessibilityLabel("Settings")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
@@ -64,6 +74,7 @@ struct LauncherView: View {
                             // the macOS 26 SDK and needs Xcode's macro plugins.)
                             AppTile(
                                 app: app,
+                                subtitle: model.subtitles[app.id],
                                 selected: index == model.selectedIndex,
                                 hovered: model.hoveredID == app.id,
                                 onHover: { inside in
@@ -102,6 +113,8 @@ struct LauncherView: View {
 
 private struct AppTile: View {
     let app: AppEntry
+    /// Where the app lives; only set when another app has the same name.
+    let subtitle: String?
     let selected: Bool
     let hovered: Bool
     let onHover: (Bool) -> Void
@@ -118,11 +131,22 @@ private struct AppTile: View {
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 64, height: 64)
-            Text(app.name)
-                .font(.system(size: 11.5))
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(height: 30, alignment: .top)
+            VStack(spacing: 1) {
+                Text(app.name)
+                    .font(.system(size: 11.5))
+                    // Keep the tile height fixed: one line of name when a
+                    // location label needs the second line.
+                    .lineLimit(subtitle == nil ? 2 : 1)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(height: 30, alignment: .top)
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 4)
@@ -135,7 +159,7 @@ private struct AppTile: View {
         .onHover(perform: onHover)
         .help(app.url.path)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(app.name)
+        .accessibilityLabel(subtitle.map { "\(app.name), \($0)" } ?? app.name)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }

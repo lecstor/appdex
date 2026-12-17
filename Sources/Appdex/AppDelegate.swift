@@ -8,7 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let model = LauncherModel()
     private var panel: LauncherPanel!
     private var keyMonitor: Any?
-    private var hotKey: HotKey?
+    private var hotKeys: HotKeyManager!
+    private var settings: SettingsController!
     private var watcher: DirectoryWatcher?
     private var hasShownOnce = false
 
@@ -18,22 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel = LauncherPanel(rootView: LauncherView(model: model))
         panel.delegate = self
         model.onLaunch = { [weak self] in self?.hide() }
+        model.onOpenSettings = { [weak self] in self?.openSettings() }
 
         installKeyMonitor()
 
-        // ⌥Space by default. Override with e.g.
-        //   defaults write com.lecstor.appdex hotKeyCode -int 49
-        //   defaults write com.lecstor.appdex hotKeyModifiers -int 2304   (⌘⌥)
-        let defaults = UserDefaults.standard
-        // Invalid (e.g. negative) values fall back to the defaults instead of trapping.
-        let keyCode = (defaults.object(forKey: "hotKeyCode") as? Int).flatMap { UInt32(exactly: $0) }
-            ?? UInt32(kVK_Space)
-        let modifiers = (defaults.object(forKey: "hotKeyModifiers") as? Int).flatMap { UInt32(exactly: $0) }
-            ?? UInt32(optionKey)
-        hotKey = HotKey(keyCode: keyCode, modifiers: modifiers) { [weak self] in
-            self?.toggle()
-        }
-        if hotKey == nil { NSLog("Appdex: could not register global hotkey") }
+        // ⌥Space unless changed in Settings (stored as hotKeyCode / hotKeyModifiers).
+        hotKeys = HotKeyManager { [weak self] in self?.toggle() }
+        settings = SettingsController(hotKeys: hotKeys)
 
         // Only rescan on file events while visible: auto-updaters write inside
         // bundles constantly, and `show()` rescans on every open anyway.
@@ -61,8 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if let moves = env["APPDEX_MOVES"].flatMap(Int.init) {
                 (0..<moves).forEach { _ in model.move(.right) }
             }
+            // APPDEX_SNAPSHOT_SETTINGS=1 captures the Settings window instead.
+            let wantsSettings = env["APPDEX_SNAPSHOT_SETTINGS"] != nil
+            if wantsSettings { openSettings() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
-                guard let view = panel.contentView,
+                // For Settings, capture the frame view so the title bar is included.
+                let target = wantsSettings ? NSApp.keyWindow?.contentView?.superview : panel.contentView
+                guard let view = target,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -91,7 +88,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         // A launch-failure alert reactivates Appdex; don't open the panel behind it.
         guard !model.isPresentingAlert, NSApp.modalWindow == nil else { return }
+        // Coming back to an open Settings window shouldn't cover it with the launcher.
+        guard !settings.isVisible else { return }
         show()
+    }
+
+    @objc func openSettings() {
+        panel.orderOut(nil)
+        settings.show()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -167,6 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             IconCache.shared.clear()
             model.rescan()
             return true
+        // The panel takes key events before the menu, so route ⌘, here.
+        case _ where flags == .command && event.charactersIgnoringModifiers == ",":
+            openSettings()
+            return true
         default:
             return false
         }
@@ -180,7 +188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         main.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Show Appdex", action: #selector(showFromMenu), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         appMenu.addItem(withTitle: "Hide Appdex", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "Quit Appdex", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu

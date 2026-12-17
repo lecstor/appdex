@@ -9,6 +9,8 @@ final class LauncherModel: ObservableObject {
 
     @Published private(set) var allApps: [AppEntry] = []
     @Published private(set) var results: [AppEntry] = []
+    /// Location labels for apps that share a name, keyed by `AppEntry.id`.
+    @Published private(set) var subtitles: [String: String] = [:]
     @Published var query: String = "" {
         didSet { if query != oldValue { refilter(resetSelection: true) } }
     }
@@ -25,6 +27,7 @@ final class LauncherModel: ObservableObject {
     private var rescanQueued = false
 
     var onLaunch: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
     /// True while a launch-failure alert is up, so reactivating Appdex to show
     /// it doesn't also pop the launcher panel open.
     private(set) var isPresentingAlert = false
@@ -41,9 +44,12 @@ final class LauncherModel: ObservableObject {
         let scanner = self.scanner
         Task.detached(priority: .userInitiated) {
             let apps = scanner.scan()
+            // Touches the disk (Finder folder names), so stay off the main thread.
+            let subtitles = AppDisambiguator.subtitles(for: apps)
             await MainActor.run {
                 self.scanInFlight = false
                 IconCache.shared.prune(keeping: apps)
+                if subtitles != self.subtitles { self.subtitles = subtitles }
                 if apps != self.allApps {
                     let keep = self.selectedApp
                     self.allApps = apps

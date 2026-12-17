@@ -27,18 +27,30 @@ Folders scanned (up to 3 levels deep; it never looks inside `.app` bundles):
 | **⌘Return** | Show in Finder |
 | **Esc** | Clear the search; press again to hide |
 | **⌘R** | Force a rescan |
+| **⌘,** | Settings |
 
 You can also click a tile, right-click it for Open / Show in Finder, or click the
 Dock icon to open the launcher. Apps you open often rank higher among equally
-good matches.
+good matches. When two apps have the same name, each tile shows where that app
+lives, for example "Applications" and "Chrome Apps".
 
-Change the hotkey with `defaults` (Carbon key code and modifier mask), then
-relaunch:
+## Settings
 
-```sh
-defaults write com.lecstor.appdex hotKeyCode -int 49          # Space
-defaults write com.lecstor.appdex hotKeyModifiers -int 2304   # ⌘⌥ (cmd=256, shift=512, opt=2048, ctrl=4096)
-```
+Open Settings with **⌘,** or the gear button in the search bar.
+
+- **Keyboard shortcut**: click the shortcut and press a new one. It needs ⌥ or ⌃
+  (F-keys can be used on their own). ⌘ on its own isn't allowed, because a
+  global shortcut would take keys like ⌘C or ⌘W away from every app. **Reset**
+  goes back to ⌥Space. While you're recording, the current shortcut is paused,
+  so you can press it to keep it. Esc cancels, and ⌘W / ⌘Q still close and quit.
+- **Start Appdex at login**: registers a launch agent bundled in the app. At
+  login it runs `open -g -b com.lecstor.appdex --args --background`, which starts
+  Appdex without a window. If you've switched Appdex off in System Settings ›
+  Login Items, the Settings window says so and links there. The agent finds
+  Appdex by bundle ID, so keep a single copy: `scripts/bundle.sh --install`
+  removes the `build/` copy for this reason.
+
+From a script: `Appdex.app/Contents/MacOS/Appdex --login-item on|off|status`.
 
 ## Build
 
