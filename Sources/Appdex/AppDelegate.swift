@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var keyMonitor: Any?
     private var hotKey: HotKey?
     private var watcher: DirectoryWatcher?
+    private var hasShownOnce = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
@@ -41,11 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.model.rescan()
         }
 
-        model.rescan()
-        if !CommandLine.arguments.contains("--background") { show() }
+        // `show()` rescans itself; scanning here too would run two full scans.
+        if CommandLine.arguments.contains("--background") { model.rescan() } else { show() }
+        #if DEBUG
         writeDebugSnapshotIfRequested()
+        #endif
     }
 
+    #if DEBUG
     /// Debug aid: `APPDEX_SNAPSHOT=/path.png [APPDEX_QUERY=term]` renders the
     /// panel to a PNG after a short delay (no screen-recording permission needed).
     private func writeDebugSnapshotIfRequested() {
@@ -66,16 +70,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
     }
+    #endif
 
     /// Clicking the Dock icon opens the launcher.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        show()
+        // A Dock click on an inactive app also fires `applicationDidBecomeActive`;
+        // whichever comes second must not show (and rescan) again.
+        if !panel.isVisible { show() }
         return false
     }
 
     /// Switching to Appdex with ⌘Tab should open the launcher, not an empty app.
     func applicationDidBecomeActive(_ notification: Notification) {
-        if panel != nil && !panel.isVisible { show() }
+        guard panel != nil, !panel.isVisible else { return }
+        // Launching activates the app once; with `--background` that first
+        // activation must not open the panel. ⌘Tab/hotkey/Dock work after.
+        guard hasShownOnce || !CommandLine.arguments.contains("--background") else {
+            hasShownOnce = true
+            return
+        }
+        // A launch-failure alert reactivates Appdex; don't open the panel behind it.
+        guard !model.isPresentingAlert, NSApp.modalWindow == nil else { return }
+        show()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -92,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func show() {
+        hasShownOnce = true
         model.resetForShow()
         model.rescan()
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
@@ -133,10 +150,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if flags.contains(.command) { model.revealSelected() } else { model.launchSelected() }
             return true
-        case kVK_UpArrow: model.move(.up); return true
-        case kVK_DownArrow: model.move(.down); return true
-        case kVK_LeftArrow where flags.isEmpty: model.move(.left); return true
-        case kVK_RightArrow where flags.isEmpty: model.move(.right); return true
+        // Modified arrows (⇧↑, ⌘←, ...) are text-editing commands: pass through.
+        case kVK_UpArrow where flags.isEmpty: model.move(.up); return true
+        case kVK_DownArrow where flags.isEmpty: model.move(.down); return true
+        // ←/→ walk the grid only while the query is empty; once you've typed,
+        // they move the text cursor (↑↓ and Tab still move the selection).
+        case kVK_LeftArrow where flags.isEmpty && model.query.isEmpty:
+            model.move(.left); return true
+        case kVK_RightArrow where flags.isEmpty && model.query.isEmpty:
+            model.move(.right); return true
         case kVK_Tab:
             model.move(flags.contains(.shift) ? .left : .right)
             return true

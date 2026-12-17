@@ -21,7 +21,8 @@ Folders scanned (up to 3 levels deep; it never looks inside `.app` bundles):
 | --- | --- |
 | **⌥Space** (global) | Show / hide |
 | *type* | Filter: name prefix, word prefix (`code`), initials (`vsc`), substring, fuzzy |
-| **← → ↑ ↓**, **Tab** / **⇧Tab** | Move selection |
+| **↑ ↓**, **Tab** / **⇧Tab** | Move selection |
+| **← →** | Move selection while the search is empty; once you've typed, they move the text cursor |
 | **Return** | Open |
 | **⌘Return** | Show in Finder |
 | **Esc** | Clear the search; press again to hide |
@@ -50,7 +51,9 @@ scripts/bundle.sh --install   # also copies to ~/Applications
 ```
 
 `Appdex --search <query>` prints the ranked results in the terminal, which helps
-when debugging matching.
+when debugging matching. Debug builds (`swift build --build-system native`) can
+also render the panel to a PNG without screen-recording permission:
+`APPDEX_SNAPSHOT=/tmp/a.png APPDEX_QUERY=saf .build/debug/Appdex`.
 
 ### Toolchain notes (Command Line Tools on macOS 26)
 

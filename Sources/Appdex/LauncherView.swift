@@ -90,6 +90,11 @@ struct LauncherView: View {
                 .onChange(of: model.query) {
                     if let first = model.results.first { proxy.scrollTo(first.id, anchor: .top) }
                 }
+                // Reopening starts at the top even if neither query nor
+                // selection changed since last time.
+                .onChange(of: model.focusToken) {
+                    if let first = model.results.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
             }
         }
     }
@@ -109,7 +114,7 @@ private struct AppTile: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Image(nsImage: IconCache.shared.icon(for: app.url))
+            Image(nsImage: IconCache.shared.icon(for: app))
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 64, height: 64)
@@ -148,26 +153,29 @@ private struct VisualEffectBackground: NSViewRepresentable {
 }
 
 /// Workspace icon lookups are not free; cache them per bundle path, and
-/// reload when the bundle's modification date changes (app updated in place).
+/// reload when the app has been updated. The modification date comes from the
+/// background scan (`AppEntry.modified`), so a lookup never touches the disk;
+/// this runs for every visible tile on each redraw (e.g. on hover).
 @MainActor
 final class IconCache {
     static let shared = IconCache()
     private var cache: [String: (image: NSImage, modified: Date?)] = [:]
 
-    func icon(for url: URL) -> NSImage {
-        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-            .contentModificationDate
-        if let cached = cache[url.path], cached.modified == modified { return cached.image }
-        let image = NSWorkspace.shared.icon(forFile: url.path)
+    func icon(for app: AppEntry) -> NSImage {
+        if let cached = cache[app.id], cached.modified == app.modified { return cached.image }
+        let image = NSWorkspace.shared.icon(forFile: app.url.path)
         image.size = NSSize(width: 128, height: 128)
-        cache[url.path] = (image, modified)
+        cache[app.id] = (image, app.modified)
         return image
     }
 
-    /// Drops icons for apps that no longer exist.
+    /// Drops icons for apps that no longer exist or have changed on disk.
     func prune(keeping apps: [AppEntry]) {
-        let live = Set(apps.map(\.url.path))
-        cache = cache.filter { live.contains($0.key) }
+        let modified = Dictionary(apps.map { ($0.id, $0.modified) }, uniquingKeysWith: { first, _ in first })
+        cache = cache.filter { key, value in
+            guard let current = modified[key] else { return false }
+            return current == value.modified
+        }
     }
 
     func clear() { cache.removeAll() }

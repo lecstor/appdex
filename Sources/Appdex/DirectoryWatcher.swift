@@ -19,9 +19,10 @@ final class DirectoryWatcher {
             guard let info else { return }
             Unmanaged<DirectoryWatcher>.fromOpaque(info).takeUnretainedValue().onChange()
         }
-        let existing = paths.filter { FileManager.default.fileExists(atPath: $0) }
-        guard !existing.isEmpty, let stream = FSEventStreamCreate(
-            nil, callback, &context, existing as CFArray,
+        // Missing paths are passed on purpose: FSEvents reports their creation
+        // (verified for a not-yet-existing ~/Applications-style folder).
+        guard !paths.isEmpty, let stream = FSEventStreamCreate(
+            nil, callback, &context, paths as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency,
             FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer)
         ) else { return }

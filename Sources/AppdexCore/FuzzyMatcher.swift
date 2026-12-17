@@ -34,7 +34,14 @@ public enum FuzzyMatcher {
         if compact.contains(query) {
             return 6_000 - lengthPenalty
         }
-        if let fuzzy = subsequenceScore(query: Array(query), words: words) {
+        // `words` holds only letters and digits, so drop punctuation from the
+        // query too ("xc-b" -> "xcb" still finds "Xcode-beta").
+        // But if stripping leaves a single character ("c+" -> "c"), the fuzzy
+        // tier would match nearly every app mid-typing, so skip it.
+        let alphanumericQuery = query.filter { $0.isLetter || $0.isNumber }
+        let strippedTooMuch = alphanumericQuery.count < query.count && alphanumericQuery.count < 2
+        if !alphanumericQuery.isEmpty, !strippedTooMuch,
+           let fuzzy = subsequenceScore(query: Array(alphanumericQuery), words: words) {
             return 1_000 + fuzzy - lengthPenalty
         }
         return nil
@@ -76,29 +83,43 @@ public enum FuzzyMatcher {
         return words
     }
 
-    /// Greedy in-order match across the words, scoring word-start hits and
-    /// consecutive runs. Returns nil if the query is not a subsequence.
-    private static func subsequenceScore(query: [Character], words: [String]) -> Int? {
+    /// Best in-order alignment of the query across the words, scoring
+    /// word-start hits and consecutive runs. Returns nil if the query is not a
+    /// subsequence.
+    ///
+    /// Uses dynamic programming rather than taking the first occurrence of
+    /// each letter: greedy matching of "sp" against "Visual Studio Preview"
+    /// would take the mid-word "s" in "Visual" and miss the word starts.
+    /// Names are short (tens of characters), so O(query × name²) is trivial.
+    static func subsequenceScore(query: [Character], words: [String]) -> Int? {
         // Flatten into characters tagged with whether each starts a word.
-        var chars: [(Character, Bool)] = []
+        var chars: [(ch: Character, wordStart: Bool)] = []
         for word in words {
             for (i, ch) in word.enumerated() { chars.append((ch, i == 0)) }
         }
+        let n = chars.count, m = query.count
+        guard m > 0, m <= n else { return nil }
 
-        var score = 0
-        var qi = 0
-        var lastMatch = -2
-        var ci = 0
-        while qi < query.count, ci < chars.count {
-            if chars[ci].0 == query[qi] {
-                score += 10
-                if chars[ci].1 { score += 30 }
-                if ci == lastMatch + 1 { score += 20 } else if lastMatch >= 0 { score -= min(ci - lastMatch, 10) }
-                lastMatch = ci
-                qi += 1
+        func hit(_ j: Int) -> Int { 10 + (chars[j].wordStart ? 30 : 0) }
+
+        // best[j] = best score with the current query character matched at j.
+        var best = [Int?](repeating: nil, count: n)
+        for j in 0..<n where chars[j].ch == query[0] { best[j] = hit(j) }
+
+        for i in 1..<m {
+            var next = [Int?](repeating: nil, count: n)
+            for j in i..<n where chars[j].ch == query[i] {
+                var bestHere: Int?
+                for k in (i - 1)..<j {
+                    guard let previous = best[k] else { continue }
+                    let link = (k == j - 1) ? 20 : -min(j - k, 10)
+                    let candidate = previous + link + hit(j)
+                    if bestHere == nil || candidate > bestHere! { bestHere = candidate }
+                }
+                next[j] = bestHere
             }
-            ci += 1
+            best = next
         }
-        return qi == query.count ? score : nil
+        return best.compactMap { $0 }.max()
     }
 }

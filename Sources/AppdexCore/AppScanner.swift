@@ -75,7 +75,13 @@ public struct AppScanner: Sendable {
 
             let isDotFile = url.lastPathComponent.hasPrefix(".")
             let isApp = !isDotFile && url.pathExtension.lowercased() == "app"
-            if isApp { found.append(url) }
+            // `fileExists` follows symlinks: drops broken links (left behind by
+            // uninstalls) and plain files that merely end in `.app`.
+            var targetIsDirectory: ObjCBool = false
+            if isApp, fm.fileExists(atPath: url.path, isDirectory: &targetIsDirectory),
+               targetIsDirectory.boolValue {
+                found.append(url)
+            }
 
             if isRealDirectory && (isDotFile || isApp || enumerator.level >= maxDepth) {
                 enumerator.skipDescendants()
@@ -88,7 +94,8 @@ public struct AppScanner: Sendable {
     /// that `Bundle`'s process-wide cache never serves stale data.
     static func entry(for url: URL) -> AppEntry? {
         let fileBase = url.deletingPathExtension().lastPathComponent
-        let info = readInfoPlist(for: url)
+        let plist = readInfoPlist(for: url)
+        let info = plist?.contents
 
         let bundleID = info?["CFBundleIdentifier"] as? String
         let bundleName = info?["CFBundleName"] as? String
@@ -108,10 +115,16 @@ public struct AppScanner: Sendable {
             if !isDuplicate { aliases.append(candidate) }
         }
 
-        return AppEntry(url: url, name: display, bundleID: bundleID, aliases: aliases)
+        return AppEntry(
+            url: url, name: display, bundleID: bundleID, aliases: aliases,
+            modified: plist?.modified
+        )
     }
 
-    private static func readInfoPlist(for url: URL) -> [String: Any]? {
+    /// Returns the bundle's Info.plist and that file's modification date. App
+    /// updates rewrite Info.plist (at least the version), so the date is a
+    /// cheap signal that the icon may have changed.
+    private static func readInfoPlist(for url: URL) -> (contents: [String: Any], modified: Date?)? {
         let candidates = [
             url.appendingPathComponent("Contents/Info.plist"),
             // iOS apps installed on Apple silicon use a wrapper bundle.
@@ -122,7 +135,9 @@ public struct AppScanner: Sendable {
             if let data = try? Data(contentsOf: plistURL),
                let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
                let dict = plist as? [String: Any] {
-                return dict
+                let modified = (try? plistURL.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate
+                return (dict, modified)
             }
         }
         return nil

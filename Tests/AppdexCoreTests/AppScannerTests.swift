@@ -129,6 +129,29 @@ import Testing
         #expect(names == ["B Link", "C Real", "D Real"])
     }
 
+    @Test func skipsBrokenSymlinksAndPlainFilesNamedApp() throws {
+        let box = try Sandbox()
+        try box.makeApp("Good.app")
+        try FileManager.default.createSymbolicLink(
+            at: box.root.appendingPathComponent("Dangling.app"),
+            withDestinationURL: box.root.appendingPathComponent("gone/Missing.app"))
+        try Data("not a bundle".utf8).write(to: box.root.appendingPathComponent("Fake.app"))
+
+        #expect(AppScanner(roots: [box.root]).scan().map(\.name) == ["Good"])
+    }
+
+    @Test func recordsInfoPlistModificationDate() throws {
+        let box = try Sandbox()
+        let url = try box.makeApp("Dated.app")
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes(
+            [.modificationDate: stamp],
+            ofItemAtPath: url.appendingPathComponent("Contents/Info.plist").path)
+
+        let app = try #require(AppScanner(roots: [box.root]).scan().first)
+        #expect(app.modified == stamp)
+    }
+
     @Test func collectsBundleNamesAsAliases() throws {
         let box = try Sandbox()
         try box.makeApp("Code.app", info: [

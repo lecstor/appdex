@@ -45,6 +45,28 @@ import Testing
         #expect(tp != nil && tp! >= 7_000)
     }
 
+    @Test func punctuationInQueryStillFuzzyMatches() {
+        #expect(FuzzyMatcher.score(query: "xc-b", candidate: "Xcode-beta") != nil)
+        #expect(FuzzyMatcher.score(query: "c++b", candidate: "C++ Builder") != nil)
+        // Punctuation-only queries don't match everything.
+        #expect(FuzzyMatcher.score(query: "--", candidate: "Safari") == nil)
+        // "c+" must not degrade to a fuzzy "c" that matches nearly everything...
+        #expect(FuzzyMatcher.score(query: "c+", candidate: "Visual Studio Code") == nil)
+        // ...but still finds real prefix hits, and a plain "c" still fuzzy-matches.
+        #expect(FuzzyMatcher.score(query: "c+", candidate: "C++ Builder") != nil)
+        #expect(FuzzyMatcher.score(query: "c", candidate: "Music") != nil)
+    }
+
+    @Test func fuzzyFindsBestAlignmentNotFirstOccurrence() throws {
+        // Greedy matching takes the "s" in "viSual"; the best alignment uses
+        // the word starts "Studio" and "Preview".
+        let words = FuzzyMatcher.splitWords("Visual Studio Preview")
+        let score = try #require(FuzzyMatcher.subsequenceScore(query: ["s", "p"], words: words))
+        // "visualstudiopreview": S@6 and P@12 are word starts (2 × 40), minus
+        // the 6-character gap. Greedy (s@2) would have scored only 10 + 40 - 10.
+        #expect(score == 74)
+    }
+
     @Test func fuzzyPrefersWordStartsAndRuns() throws {
         // "gc" hits word starts in "Google Chrome" but only scattered letters elsewhere.
         let wordStarts = try #require(FuzzyMatcher.score(query: "gochr", candidate: "Google Chrome"))

@@ -25,6 +25,9 @@ final class LauncherModel: ObservableObject {
     private var rescanQueued = false
 
     var onLaunch: (() -> Void)?
+    /// True while a launch-failure alert is up, so reactivating Appdex to show
+    /// it doesn't also pop the launcher panel open.
+    private(set) var isPresentingAlert = false
 
     var selectedApp: AppEntry? {
         results.indices.contains(selectedIndex) ? results[selectedIndex] : nil
@@ -55,8 +58,13 @@ final class LauncherModel: ObservableObject {
     }
 
     func resetForShow() {
-        query = ""
-        refilter(resetSelection: true)
+        hoveredID = nil
+        if query.isEmpty {
+            refilter(resetSelection: true)
+        } else {
+            query = ""  // `didSet` refilters
+        }
+        // Also tells the view to refocus the field and scroll back to the top.
         focusToken += 1
     }
 
@@ -64,7 +72,8 @@ final class LauncherModel: ObservableObject {
         results = AppSearch.rank(allApps, query: query, usage: usage.counts)
         if resetSelection {
             selectedIndex = 0
-        } else if let keep, let index = results.firstIndex(of: keep) {
+        } else if let keep, let index = results.firstIndex(where: { $0.id == keep.id }) {
+            // Match by identity: an updated app compares unequal (new `modified`).
             selectedIndex = index
         } else {
             selectedIndex = min(selectedIndex, max(results.count - 1, 0))
@@ -73,20 +82,11 @@ final class LauncherModel: ObservableObject {
 
     // MARK: Navigation
 
-    func move(_ direction: Direction) {
+    func move(_ direction: GridNavigation.Direction) {
         guard !results.isEmpty else { return }
-        let cols = Self.columns
-        var next = selectedIndex
-        switch direction {
-        case .left: next -= 1
-        case .right: next += 1
-        case .up: next -= cols
-        case .down: next += cols
-        }
-        selectedIndex = min(max(next, 0), results.count - 1)
+        selectedIndex = GridNavigation.move(
+            from: selectedIndex, direction, count: results.count, columns: Self.columns)
     }
-
-    enum Direction { case up, down, left, right }
 
     // MARK: Actions
 
@@ -97,14 +97,16 @@ final class LauncherModel: ObservableObject {
     func launch(_ app: AppEntry) {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
-        let usage = self.usage
-        NSWorkspace.shared.openApplication(at: app.url, configuration: config) { _, error in
+        NSWorkspace.shared.openApplication(at: app.url, configuration: config) { [weak self] _, error in
             DispatchQueue.main.async {
+                guard let self else { return }
                 guard let error else {
-                    usage.recordLaunch(of: app)
+                    self.usage.recordLaunch(of: app)
                     return
                 }
                 // Appdex has hidden itself by now; bring it back so the alert shows.
+                self.isPresentingAlert = true
+                defer { self.isPresentingAlert = false }
                 NSApp.unhide(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 NSAlert(error: error).runModal()
