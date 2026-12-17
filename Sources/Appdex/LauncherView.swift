@@ -1,0 +1,174 @@
+import AppKit
+import AppdexCore
+import SwiftUI
+
+struct LauncherView: View {
+    @ObservedObject var model: LauncherModel
+    @FocusState private var searchFocused: Bool
+
+    private let grid = Array(
+        repeating: GridItem(.fixed(104), spacing: 8),
+        count: LauncherModel.columns
+    )
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchField
+            Divider().opacity(0.4)
+            content
+        }
+        .frame(width: 800, height: 560)
+        .background(VisualEffectBackground())
+        .onAppear { searchFocused = true }
+        .onChange(of: model.focusToken) { searchFocused = true }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("Search apps", text: $model.query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 24, weight: .regular))
+                .focused($searchFocused)
+                .accessibilityLabel("Search apps")
+            Text("\(model.results.count)")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if model.results.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "questionmark.app.dashed")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.tertiary)
+                Text(model.allApps.isEmpty ? "Scanning…" : "No apps match “\(model.query)”")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: grid, spacing: 8) {
+                        ForEach(Array(model.results.enumerated()), id: \.element.id) { index, app in
+                            // Hover only highlights; it never moves the keyboard
+                            // selection, so Enter can't launch whatever happens
+                            // to be under a stationary pointer.
+                            // (Hover state lives on the model: `@State` is a macro in
+                            // the macOS 26 SDK and needs Xcode's macro plugins.)
+                            AppTile(
+                                app: app,
+                                selected: index == model.selectedIndex,
+                                hovered: model.hoveredID == app.id,
+                                onHover: { inside in
+                                    if inside { model.hoveredID = app.id }
+                                    else if model.hoveredID == app.id { model.hoveredID = nil }
+                                }
+                            )
+                                .id(app.id)
+                                .onTapGesture { model.launch(app) }
+                                .contextMenu {
+                                    Button("Open") { model.launch(app) }
+                                    Button("Show in Finder") { model.reveal(app) }
+                                }
+                        }
+                    }
+                    // 7 × 104 + 6 × 8 = 776; 12pt each side fills the 800pt panel.
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 16)
+                }
+                .onChange(of: model.selectedIndex) { _, index in
+                    guard model.results.indices.contains(index) else { return }
+                    proxy.scrollTo(model.results[index].id)
+                }
+                .onChange(of: model.query) {
+                    if let first = model.results.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
+            }
+        }
+    }
+}
+
+private struct AppTile: View {
+    let app: AppEntry
+    let selected: Bool
+    let hovered: Bool
+    let onHover: (Bool) -> Void
+
+    private var highlight: Color {
+        if selected { return Color.accentColor.opacity(0.28) }
+        if hovered { return Color.primary.opacity(0.08) }
+        return .clear
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(nsImage: IconCache.shared.icon(for: app.url))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 64, height: 64)
+            Text(app.name)
+                .font(.system(size: 11.5))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 4)
+        .frame(width: 104)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(highlight)
+        )
+        .contentShape(Rectangle())
+        .onHover(perform: onHover)
+        .help(app.url.path)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(app.name)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+private struct VisualEffectBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+/// Workspace icon lookups are not free; cache them per bundle path, and
+/// reload when the bundle's modification date changes (app updated in place).
+@MainActor
+final class IconCache {
+    static let shared = IconCache()
+    private var cache: [String: (image: NSImage, modified: Date?)] = [:]
+
+    func icon(for url: URL) -> NSImage {
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate
+        if let cached = cache[url.path], cached.modified == modified { return cached.image }
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        image.size = NSSize(width: 128, height: 128)
+        cache[url.path] = (image, modified)
+        return image
+    }
+
+    /// Drops icons for apps that no longer exist.
+    func prune(keeping apps: [AppEntry]) {
+        let live = Set(apps.map(\.url.path))
+        cache = cache.filter { live.contains($0.key) }
+    }
+
+    func clear() { cache.removeAll() }
+}

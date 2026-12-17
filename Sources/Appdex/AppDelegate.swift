@@ -1,0 +1,183 @@
+import AppKit
+import AppdexCore
+import Carbon.HIToolbox
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let model = LauncherModel()
+    private var panel: LauncherPanel!
+    private var keyMonitor: Any?
+    private var hotKey: HotKey?
+    private var watcher: DirectoryWatcher?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMainMenu()
+
+        panel = LauncherPanel(rootView: LauncherView(model: model))
+        panel.delegate = self
+        model.onLaunch = { [weak self] in self?.hide() }
+
+        installKeyMonitor()
+
+        // ⌥Space by default. Override with e.g.
+        //   defaults write com.lecstor.appdex hotKeyCode -int 49
+        //   defaults write com.lecstor.appdex hotKeyModifiers -int 2304   (⌘⌥)
+        let defaults = UserDefaults.standard
+        // Invalid (e.g. negative) values fall back to the defaults instead of trapping.
+        let keyCode = (defaults.object(forKey: "hotKeyCode") as? Int).flatMap { UInt32(exactly: $0) }
+            ?? UInt32(kVK_Space)
+        let modifiers = (defaults.object(forKey: "hotKeyModifiers") as? Int).flatMap { UInt32(exactly: $0) }
+            ?? UInt32(optionKey)
+        hotKey = HotKey(keyCode: keyCode, modifiers: modifiers) { [weak self] in
+            self?.toggle()
+        }
+        if hotKey == nil { NSLog("Appdex: could not register global hotkey") }
+
+        // Only rescan on file events while visible: auto-updaters write inside
+        // bundles constantly, and `show()` rescans on every open anyway.
+        watcher = DirectoryWatcher(paths: AppScanner.defaultRoots.map(\.path)) { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.model.rescan()
+        }
+
+        model.rescan()
+        if !CommandLine.arguments.contains("--background") { show() }
+        writeDebugSnapshotIfRequested()
+    }
+
+    /// Debug aid: `APPDEX_SNAPSHOT=/path.png [APPDEX_QUERY=term]` renders the
+    /// panel to a PNG after a short delay (no screen-recording permission needed).
+    private func writeDebugSnapshotIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["APPDEX_SNAPSHOT"] else { return }
+        let delay = env["APPDEX_SNAPSHOT_DELAY"].flatMap(Double.init) ?? 1.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
+            if let query = env["APPDEX_QUERY"] { model.query = query }
+            if let moves = env["APPDEX_MOVES"].flatMap(Int.init) {
+                (0..<moves).forEach { _ in model.move(.right) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+                guard let view = panel.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                NSLog("Appdex: wrote snapshot to %@", path)
+            }
+        }
+    }
+
+    /// Clicking the Dock icon opens the launcher.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        show()
+        return false
+    }
+
+    /// Switching to Appdex with ⌘Tab should open the launcher, not an empty app.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if panel != nil && !panel.isVisible { show() }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // Clicking elsewhere dismisses the launcher, like Spotlight.
+        if panel.isVisible && !panel.isKeyWindow && NSApp.modalWindow == nil {
+            panel.orderOut(nil)
+        }
+    }
+
+    // MARK: Show / hide
+
+    func toggle() {
+        if panel.isVisible && NSApp.isActive { hide() } else { show() }
+    }
+
+    func show() {
+        model.resetForShow()
+        model.rescan()
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            let size = panel.frame.size
+            panel.setFrameOrigin(NSPoint(
+                x: visible.midX - size.width / 2,
+                y: visible.midY - size.height / 2 + visible.height * 0.08
+            ))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+        NSApp.hide(nil)
+    }
+
+    // MARK: Keyboard
+
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.panel else { return event }
+            return self.handle(event) ? nil : event
+        }
+    }
+
+    /// Returns true when the event was consumed.
+    private func handle(_ event: NSEvent) -> Bool {
+        // While an input method is composing (kana, pinyin, dead-key accents),
+        // Return/Esc/arrows/Tab belong to it, not to the launcher.
+        if let editor = panel.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch Int(event.keyCode) {
+        case kVK_Escape:
+            if model.query.isEmpty { hide() } else { model.query = "" }
+            return true
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            if flags.contains(.command) { model.revealSelected() } else { model.launchSelected() }
+            return true
+        case kVK_UpArrow: model.move(.up); return true
+        case kVK_DownArrow: model.move(.down); return true
+        case kVK_LeftArrow where flags.isEmpty: model.move(.left); return true
+        case kVK_RightArrow where flags.isEmpty: model.move(.right); return true
+        case kVK_Tab:
+            model.move(flags.contains(.shift) ? .left : .right)
+            return true
+        // Match the character, not the key position, so ⌘R works on any layout.
+        case _ where flags == .command && event.charactersIgnoringModifiers?.lowercased() == "r":
+            IconCache.shared.clear()
+            model.rescan()
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: Menu
+
+    private func buildMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Show Appdex", action: #selector(showFromMenu), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Appdex", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit Appdex", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        // Standard Edit menu so ⌘A/⌘C/⌘V/⌘Z work in the search field.
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        NSApp.mainMenu = main
+    }
+
+    @objc private func showFromMenu() { show() }
+}
