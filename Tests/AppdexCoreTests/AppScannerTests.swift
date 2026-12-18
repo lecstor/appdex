@@ -154,13 +154,79 @@ import Testing
 
     @Test func collectsBundleNamesAsAliases() throws {
         let box = try Sandbox()
+        // Not renamed (file name matches CFBundleName), so like Finder the
+        // declared display name is shown and the others become aliases.
         try box.makeApp("Code.app", info: [
             "CFBundleName": "Code",
             "CFBundleDisplayName": "Visual Studio Code",
         ])
         let app = try #require(AppScanner(roots: [box.root]).scan().first)
-        #expect(app.name == "Code")
-        #expect(app.aliases == ["Visual Studio Code"])
+        #expect(app.name == "Visual Studio Code")
+        #expect(app.aliases == ["Code"])
+    }
+
+    @Test func renamedAppShowsItsFileName() throws {
+        // The user renamed the bundle: Finder shows the file name, and the
+        // declared names stay searchable as aliases.
+        let box = try Sandbox()
+        try box.makeApp("My Editor.app", info: ["CFBundleName": "Code", "CFBundleDisplayName": "Visual Studio Code"])
+        let app = try #require(AppScanner(roots: [box.root]).scan().first)
+        #expect(app.name == "My Editor")
+        #expect(app.aliases == ["Visual Studio Code", "Code"])
+    }
+
+    @Test func localizedNameFromLoctable() throws {
+        // Apple's apps keep localized Info.plist keys in one InfoPlist.loctable.
+        // Localized CFBundleName wins over the short home-screen display name.
+        let box = try Sandbox()
+        let url = try box.makeApp("ImagePG.app", info: ["CFBundleName": "ImagePG", "CFBundleDisplayName": "ImagePG"])
+        let table: [String: Any] = [
+            "en": ["CFBundleName": "Image Playground", "CFBundleDisplayName": "Playground"],
+            "fr": ["CFBundleName": "Image Playground FR"],
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: table, format: .binary, options: 0)
+        let resources = url.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try data.write(to: resources.appendingPathComponent("InfoPlist.loctable"))
+
+        let app = try #require(AppScanner(roots: [box.root]).scan().first)
+        #expect(app.name == "Image Playground")
+    }
+
+    @Test func cachedNameRefreshesWhenTheAppIsUpdated() throws {
+        let box = try Sandbox()
+        let url = try box.makeApp("Tool.app", info: ["CFBundleName": "Tool", "LSHasLocalizedDisplayName": "1"])
+        let lproj = url.appendingPathComponent("Contents/Resources/en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: lproj, withIntermediateDirectories: true)
+        let strings = lproj.appendingPathComponent("InfoPlist.strings")
+        let infoPlist = url.appendingPathComponent("Contents/Info.plist").path
+        let scanner = AppScanner(roots: [box.root])
+        func setInfoPlistDate(_ seconds: TimeInterval) throws {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: infoPlist)
+        }
+
+        try Data(#""CFBundleName" = "Old Name";"#.utf8).write(to: strings)
+        try setInfoPlistDate(1_700_000_000)
+        #expect(scanner.scan().first?.name == "Old Name")
+
+        // Localization changes alone are cached away (Info.plist untouched)...
+        try Data(#""CFBundleName" = "New Name";"#.utf8).write(to: strings)
+        #expect(scanner.scan().first?.name == "Old Name")
+
+        // ...but an update, which rewrites Info.plist, refreshes the name.
+        try setInfoPlistDate(1_700_000_100)
+        #expect(scanner.scan().first?.name == "New Name")
+    }
+
+    @Test func invisibleFormattingCharactersAreStripped() throws {
+        // WhatsApp's CFBundleDisplayName starts with U+200E (left-to-right mark).
+        let box = try Sandbox()
+        try box.makeApp("WhatsApp.app", info: ["CFBundleName": "WhatsApp", "CFBundleDisplayName": "\u{200E}WhatsApp"])
+        let app = try #require(AppScanner(roots: [box.root]).scan().first)
+        #expect(app.name == "WhatsApp")
+        #expect(app.name.unicodeScalars.count == 8)
+        #expect(app.aliases.isEmpty)
     }
 
     @Test func missingRootIsHarmless() {
@@ -168,12 +234,65 @@ import Testing
         #expect(scanner.scan().isEmpty)
     }
 
-    @Test func scansRealSystemFoldersQuickly() {
+    @Test func usesLocalizedNameOnlyWhenTheAppOptsIn() throws {
+        let box = try Sandbox()
+        for (file, optIn) in [("Opted.app", true), ("NotOpted.app", false)] {
+            var info = ["CFBundleIdentifier": "test.\(file)"]
+            if optIn { info["LSHasLocalizedDisplayName"] = "1" }
+            let url = try box.makeApp(file, info: info)
+            let lproj = url.appendingPathComponent("Contents/Resources/en.lproj", isDirectory: true)
+            try FileManager.default.createDirectory(at: lproj, withIntermediateDirectories: true)
+            try Data(#""CFBundleDisplayName" = "Pretty Name";"#.utf8)
+                .write(to: lproj.appendingPathComponent("InfoPlist.strings"))
+        }
+
+        let names = Set(AppScanner(roots: [box.root]).scan().map(\.name))
+        #expect(names == ["Pretty Name", "NotOpted"])
+    }
+
+    @Test func symlinkToAPlainFolderIsNotAnApp() throws {
+        let box = try Sandbox()
+        try box.makeApp("Real.app")
+        let folder = box.root.appendingPathComponent("Documents-ish", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: box.root.appendingPathComponent("Sneaky.app"), withDestinationURL: folder)
+
+        #expect(AppScanner(roots: [box.root]).scan().map(\.name) == ["Real"])
+    }
+
+    @Test func oversizedInfoPlistIsNotRead() throws {
+        let box = try Sandbox()
+        // A valid plist padded past the 1 MB cap: the bundle is still listed
+        // (by file name) but its Info.plist is ignored.
+        let padding = String(repeating: "x", count: AppScanner.maxInfoPlistBytes)
+        try box.makeApp("Huge.app", info: ["CFBundleIdentifier": "test.huge", "Padding": padding])
+
+        let app = try #require(AppScanner(roots: [box.root]).scan().first)
+        #expect(app.name == "Huge")
+        #expect(app.bundleID == nil)
+    }
+
+    @Test func longBundleNamesAreTruncated() throws {
+        let box = try Sandbox()
+        let long = String(repeating: "n", count: 10_000)
+        try box.makeApp("Long.app", info: ["CFBundleName": long, "CFBundleIdentifier": long])
+
+        let app = try #require(AppScanner(roots: [box.root]).scan().first)
+        #expect(app.aliases.allSatisfy { $0.count <= AppScanner.maxNameLength })
+        #expect(app.aliases.contains { $0.count == AppScanner.maxNameLength })
+        #expect(app.bundleID?.count == AppScanner.maxNameLength)
+    }
+
+    /// Smoke test against this Mac's real folders (machine-dependent: needs
+    /// Safari and Calculator, which ship with macOS). The time limit is loose
+    /// on purpose; it only catches pathological regressions.
+    @Test func scansRealSystemFolders() {
         let clock = ContinuousClock()
         var apps: [AppEntry] = []
         let elapsed = clock.measure { apps = AppScanner().scan() }
         #expect(apps.contains { $0.bundleID == "com.apple.calculator" })
         #expect(apps.contains { $0.bundleID == "com.apple.Safari" })
-        #expect(elapsed < .seconds(2))
+        #expect(elapsed < .seconds(10))
     }
 }

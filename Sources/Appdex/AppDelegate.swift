@@ -11,7 +11,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hotKeys: HotKeyManager!
     private var settings: SettingsController!
     private var watcher: DirectoryWatcher?
-    private var hasShownOnce = false
+    /// With `--background`, an activation that arrives while Appdex is still
+    /// launching (e.g. `open` without `-g`) must not open the panel. Anything
+    /// after this deadline is the user switching to Appdex, which should.
+    /// (A "first activation" latch swallowed the user's first ⌘Tab instead,
+    /// because the login agent's `open -g` never activates the app.)
+    private var ignoreActivationsUntil: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
@@ -35,7 +40,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         // `show()` rescans itself; scanning here too would run two full scans.
-        if CommandLine.arguments.contains("--background") { model.rescan() } else { show() }
+        if CommandLine.arguments.contains("--background") {
+            ignoreActivationsUntil = Date().addingTimeInterval(2)
+            model.rescan()
+        } else {
+            show()
+        }
         #if DEBUG
         writeDebugSnapshotIfRequested()
         #endif
@@ -80,11 +90,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Switching to Appdex with ⌘Tab should open the launcher, not an empty app.
     func applicationDidBecomeActive(_ notification: Notification) {
         guard panel != nil, !panel.isVisible else { return }
-        // Launching activates the app once; with `--background` that first
-        // activation must not open the panel. ⌘Tab/hotkey/Dock work after.
-        guard hasShownOnce || !CommandLine.arguments.contains("--background") else {
-            hasShownOnce = true
-            return
+        if let until = ignoreActivationsUntil {
+            ignoreActivationsUntil = nil
+            if Date() < until { return }
         }
         // A launch-failure alert reactivates Appdex; don't open the panel behind it.
         guard !model.isPresentingAlert, NSApp.modalWindow == nil else { return }
@@ -112,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func show() {
-        hasShownOnce = true
+        ignoreActivationsUntil = nil
         model.resetForShow()
         model.rescan()
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
@@ -129,7 +137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func hide() {
         panel.orderOut(nil)
-        NSApp.hide(nil)
+        // `NSApp.hide` hides every Appdex window. Leave an open Settings window
+        // alone, or ⌘Tab back would find it gone (and open the launcher instead).
+        if !settings.isVisible { NSApp.hide(nil) }
     }
 
     // MARK: Keyboard

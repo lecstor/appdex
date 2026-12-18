@@ -83,6 +83,9 @@ public enum FuzzyMatcher {
         return words
     }
 
+    /// Fuzzy matching only looks at this many leading characters of a name.
+    static let maxFuzzyLength = 128
+
     /// Best in-order alignment of the query across the words, scoring
     /// word-start hits and consecutive runs. Returns nil if the query is not a
     /// subsequence.
@@ -94,8 +97,13 @@ public enum FuzzyMatcher {
     static func subsequenceScore(query: [Character], words: [String]) -> Int? {
         // Flatten into characters tagged with whether each starts a word.
         var chars: [(ch: Character, wordStart: Bool)] = []
-        for word in words {
-            for (i, ch) in word.enumerated() { chars.append((ch, i == 0)) }
+        outer: for word in words {
+            for (i, ch) in word.enumerated() {
+                // Bound the O(m·n²) work: a hostile Info.plist can declare a
+                // name of any length, and this runs on every keystroke.
+                if chars.count >= maxFuzzyLength { break outer }
+                chars.append((ch, i == 0))
+            }
         }
         let n = chars.count, m = query.count
         guard m > 0, m <= n else { return nil }

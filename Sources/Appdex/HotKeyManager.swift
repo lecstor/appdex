@@ -13,7 +13,7 @@ final class HotKeyManager {
         self.defaults = defaults
         self.action = action
         combo = HotKeyCombo.load(from: defaults)
-        hotKey = HotKey(combo: combo, action: action)
+        hotKey = register(combo)
         if hotKey == nil { NSLog("Appdex: could not register global hotkey") }
     }
 
@@ -25,13 +25,13 @@ final class HotKeyManager {
     @discardableResult
     func apply(_ newCombo: HotKeyCombo) -> Bool {
         hotKey = nil  // release the old registration first
-        if let registered = HotKey(combo: newCombo, action: action) {
+        if let registered = register(newCombo) {
             hotKey = registered
             combo = newCombo
             newCombo.save(to: defaults)
             return true
         }
-        hotKey = HotKey(combo: combo, action: action)
+        hotKey = register(combo)
         return false
     }
 
@@ -40,6 +40,17 @@ final class HotKeyManager {
     func suspend() { hotKey = nil }
 
     func resume() {
-        if hotKey == nil { hotKey = HotKey(combo: combo, action: action) }
+        if hotKey == nil { hotKey = register(combo) }
+    }
+
+    private func register(_ combo: HotKeyCombo) -> HotKey? {
+        HotKey(combo: combo) { [weak self] in self?.fire() }
+    }
+
+    /// A press can already be queued on the main queue when the hotkey is
+    /// suspended (recording started right after it); drop it in that case.
+    private func fire() {
+        guard hotKey != nil else { return }
+        action()
     }
 }

@@ -28,9 +28,11 @@ final class LauncherModel: ObservableObject {
 
     var onLaunch: (() -> Void)?
     var onOpenSettings: (() -> Void)?
-    /// True while a launch-failure alert is up, so reactivating Appdex to show
-    /// it doesn't also pop the launcher panel open.
-    private(set) var isPresentingAlert = false
+    /// Launch-failure alerts currently up (they can nest: a second failure's
+    /// completion runs inside the first alert's modal loop). While any is up,
+    /// reactivating Appdex to show it must not pop the launcher panel open.
+    private var alertsShowing = 0
+    var isPresentingAlert: Bool { alertsShowing > 0 }
 
     var selectedApp: AppEntry? {
         results.indices.contains(selectedIndex) ? results[selectedIndex] : nil
@@ -76,6 +78,9 @@ final class LauncherModel: ObservableObject {
 
     private func refilter(resetSelection: Bool, keeping keep: AppEntry? = nil) {
         results = AppSearch.rank(allApps, query: query, usage: usage.counts)
+        // Tiles reflow under a stationary pointer without new hover events, so
+        // the old hover target may no longer be under it.
+        hoveredID = nil
         if resetSelection {
             selectedIndex = 0
         } else if let keep, let index = results.firstIndex(where: { $0.id == keep.id }) {
@@ -111,8 +116,8 @@ final class LauncherModel: ObservableObject {
                     return
                 }
                 // Appdex has hidden itself by now; bring it back so the alert shows.
-                self.isPresentingAlert = true
-                defer { self.isPresentingAlert = false }
+                self.alertsShowing += 1
+                defer { self.alertsShowing -= 1 }
                 NSApp.unhide(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 NSAlert(error: error).runModal()

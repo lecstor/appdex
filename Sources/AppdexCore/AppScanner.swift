@@ -76,10 +76,12 @@ public struct AppScanner: Sendable {
             let isDotFile = url.lastPathComponent.hasPrefix(".")
             let isApp = !isDotFile && url.pathExtension.lowercased() == "app"
             // `fileExists` follows symlinks: drops broken links (left behind by
-            // uninstalls) and plain files that merely end in `.app`.
+            // uninstalls), plain files that merely end in `.app`, and links to
+            // arbitrary folders (which would show up as an "app" that opens
+            // that folder).
             var targetIsDirectory: ObjCBool = false
             if isApp, fm.fileExists(atPath: url.path, isDirectory: &targetIsDirectory),
-               targetIsDirectory.boolValue {
+               targetIsDirectory.boolValue, Self.looksLikeBundle(url) {
                 found.append(url)
             }
 
@@ -90,6 +92,18 @@ public struct AppScanner: Sendable {
         return found
     }
 
+    /// macOS bundles have `Contents/`; iOS apps installed on Apple silicon
+    /// have a `Wrapper/` + `WrappedBundle` layout instead.
+    static func looksLikeBundle(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        return ["Contents", "WrappedBundle", "Wrapper"].contains {
+            fm.fileExists(atPath: url.appendingPathComponent($0).path)
+        }
+    }
+
+    /// Longest name kept from a bundle. Info.plist strings are unbounded.
+    static let maxNameLength = 200
+
     /// Builds an entry from a bundle on disk. Reads `Info.plist` directly so
     /// that `Bundle`'s process-wide cache never serves stale data.
     static func entry(for url: URL) -> AppEntry? {
@@ -97,13 +111,17 @@ public struct AppScanner: Sendable {
         let plist = readInfoPlist(for: url)
         let info = plist?.contents
 
-        let bundleID = info?["CFBundleIdentifier"] as? String
-        let bundleName = info?["CFBundleName"] as? String
-        let bundleDisplayName = info?["CFBundleDisplayName"] as? String
+        let bundleID = (info?["CFBundleIdentifier"] as? String).map { String($0.prefix(maxNameLength)) }
+        let bundleName = nonEmpty(info?["CFBundleName"])
+        let bundleDisplayName = nonEmpty(info?["CFBundleDisplayName"])
 
-        var display = FileManager.default.displayName(atPath: url.path)
-        if display.lowercased().hasSuffix(".app") {
-            display = String(display.dropLast(4))
+        // Deliberately not `FileManager.displayName(atPath:)`: it asks
+        // LaunchServices, which can stall indefinitely (observed under
+        // concurrent calls), and a stuck scan means a stale app list.
+        // Cached until Info.plist changes: reading localization files (Apple's
+        // loctables hold every language) is most of a scan's cost.
+        var display = NameCache.shared.name(for: url, modified: plist?.modified) {
+            finderName(for: url, fileBase: fileBase, info: info) ?? cleanName(fileBase)
         }
         if display.isEmpty { display = fileBase }
 
@@ -131,7 +149,7 @@ public struct AppScanner: Sendable {
             url.appendingPathComponent("WrappedBundle/Info.plist"),
             url.appendingPathComponent("Info.plist"),
         ]
-        for plistURL in candidates {
+        for plistURL in candidates where isSafeToRead(plistURL) {
             if let data = try? Data(contentsOf: plistURL),
                let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
                let dict = plist as? [String: Any] {
@@ -141,5 +159,128 @@ public struct AppScanner: Sendable {
             }
         }
         return nil
+    }
+
+    /// The name Finder shows for an app, worked out the way Finder does but
+    /// without asking LaunchServices:
+    ///
+    /// - If the app was renamed (its file name matches neither the declared
+    ///   `CFBundleDisplayName` nor `CFBundleName`), Finder shows the file
+    ///   name, so return nil. `LSHasLocalizedDisplayName` opts in regardless.
+    /// - Otherwise: the localized `CFBundleDisplayName` / `CFBundleName` for
+    ///   the user's language (`InfoPlist.strings` or Apple's
+    ///   `InfoPlist.loctable`), else the declared `CFBundleDisplayName`.
+    ///
+    /// Checked against `FileManager.displayName` for every app on a real Mac:
+    /// "Find My" (loctable), "DxO PhotoLab 8" (strings), "Yab" for yab.app.
+    static func finderName(for url: URL, fileBase: String, info: [String: Any]?) -> String? {
+        guard let info else { return nil }
+        let declaredDisplay = nonEmpty(info["CFBundleDisplayName"])
+        let declaredName = nonEmpty(info["CFBundleName"])
+        let notRenamed = [declaredDisplay, declaredName].contains {
+            $0?.caseInsensitiveCompare(fileBase) == .orderedSame
+        }
+        guard notRenamed || isTruthy(info["LSHasLocalizedDisplayName"]) else { return nil }
+
+        // Localized CFBundleName first: Apple apps also localize a short
+        // home-screen CFBundleDisplayName ("Playground" for Image Playground)
+        // that Finder doesn't show.
+        let localized = localizedInfoStrings(for: url)
+        return nonEmpty(localized?["CFBundleName"])
+            ?? nonEmpty(localized?["CFBundleDisplayName"])
+            ?? declaredDisplay
+    }
+
+    /// Localized Info.plist keys for the user's preferred language, from
+    /// `<lang>.lproj/InfoPlist.strings` or `InfoPlist.loctable`.
+    private static func localizedInfoStrings(for url: URL) -> [String: Any]? {
+        let resources = url.appendingPathComponent("Contents/Resources", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: resources.path) else { return nil }
+
+        let lprojs = entries.filter { $0.hasSuffix(".lproj") }.map { String($0.dropLast(".lproj".count)) }
+        if let language = Bundle.preferredLocalizations(from: lprojs).first,
+           let strings = readDictionary(resources.appendingPathComponent("\(language).lproj/InfoPlist.strings")),
+           strings["CFBundleDisplayName"] != nil || strings["CFBundleName"] != nil {
+            return strings
+        }
+
+        let loctableURL = resources.appendingPathComponent("InfoPlist.loctable")
+        if entries.contains("InfoPlist.loctable"),
+           let table = readDictionary(loctableURL, maxBytes: maxLoctableBytes),
+           let language = Bundle.preferredLocalizations(from: Array(table.keys)).first {
+            return table[language] as? [String: Any]
+        }
+        return nil
+    }
+
+    /// Loctables hold every language in one file, so allow more than Info.plist.
+    static let maxLoctableBytes = 8_000_000
+
+    private static func readDictionary(_ url: URL, maxBytes: Int = maxInfoPlistBytes) -> [String: Any]? {
+        guard isSafeToRead(url, maxBytes: maxBytes), let data = try? Data(contentsOf: url) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+    }
+
+    private static func nonEmpty(_ value: Any?) -> String? {
+        guard let string = value as? String else { return nil }
+        let cleaned = cleanName(string)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    /// Strips invisible formatting characters (WhatsApp's name starts with a
+    /// left-to-right mark, U+200E) and bounds the length.
+    static func cleanName(_ name: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: name.unicodeScalars.filter { $0.properties.generalCategory != .format })
+        return String(String(scalars).trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNameLength))
+    }
+
+    private static func isTruthy(_ value: Any?) -> Bool {
+        switch value {
+        case let bool as Bool: return bool
+        case let number as NSNumber: return number.boolValue
+        case let string as String: return ["1", "yes", "true"].contains(string.lowercased())
+        default: return false
+        }
+    }
+
+    /// Display names keyed by bundle path, valid while the bundle's Info.plist
+    /// modification date is unchanged (app updates rewrite it). Locked because
+    /// scans may run concurrently (tests do). Without a date nothing is cached.
+    final class NameCache: @unchecked Sendable {
+        static let shared = NameCache()
+        private var entries: [String: (modified: Date, language: String?, name: String)] = [:]
+        private let lock = NSLock()
+
+        func name(for url: URL, modified: Date?, compute: () -> String) -> String {
+            guard let modified else { return compute() }
+            // Names are localized, so a language change invalidates them too.
+            let language = Locale.preferredLanguages.first
+            lock.lock()
+            let cached = entries[url.path]
+            lock.unlock()
+            if let cached, cached.modified == modified, cached.language == language { return cached.name }
+
+            let name = compute()
+            lock.lock()
+            entries[url.path] = (modified, language, name)
+            lock.unlock()
+            return name
+        }
+    }
+
+    /// Largest Info.plist we'll read. Real ones are a few KB.
+    static let maxInfoPlistBytes = 1_000_000
+
+    /// Only regular files of a sane size. An Info.plist that is (or links to)
+    /// `/dev/zero` or a FIFO would otherwise make `Data(contentsOf:)` allocate
+    /// forever or block, and the scan would never finish.
+    private static func isSafeToRead(_ url: URL, maxBytes: Int = maxInfoPlistBytes) -> Bool {
+        let resolved = url.resolvingSymlinksInPath()
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize
+        else { return false }
+        return size <= maxBytes
     }
 }

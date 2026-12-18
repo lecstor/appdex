@@ -9,7 +9,10 @@ Appdex reads the application folders directly instead:
 - It rescans every time it opens. A scan of about 170 apps takes well under a second.
 - It watches the folders with FSEvents, so installs, updates and removals show up
   while it's open.
-- It doesn't use the Spotlight index at all.
+- It doesn't use the Spotlight index at all. App names are read from each
+  bundle too: the localized name Finder shows (from `InfoPlist.strings` or
+  `InfoPlist.loctable`, in your language), or the file name if you renamed
+  the app. LaunchServices isn't asked, because its name lookups can stall.
 
 Folders scanned (up to 3 levels deep; it never looks inside `.app` bundles):
 `/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications`,

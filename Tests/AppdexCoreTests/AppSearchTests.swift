@@ -25,14 +25,26 @@ import Testing
     }
 
     @Test func usageBreaksTiesButNotQuality() {
-        let messages = app("Messages")
+        let mailbox = app("Mailbox")
         let mail = app("Mail")
         let maps = app("Maps")
         // Equal-quality prefix matches: usage decides.
         let tie = AppSearch.rank([mail, maps], query: "ma", usage: [maps.id: 5])
         #expect(tie.first == maps)
-        // An exact name still beats a heavily used prefix match.
-        let quality = AppSearch.rank([messages, mail], query: "mail", usage: [messages.id: 1_000])
-        #expect(quality.first == mail)
+        // An exact name still beats a heavily used prefix match. Both must
+        // match the query, or this proves nothing about the usage cap.
+        let quality = AppSearch.rank([mailbox, mail], query: "mail", usage: [mailbox.id: 1_000])
+        #expect(quality.map(\.name) == ["Mail", "Mailbox"])
+    }
+
+    @Test func extremeStoredCountsDoNotCrashOrInvertRanking() {
+        // Counts are user-editable (`defaults write`). Int.max used to trap on
+        // `launches * 15`; negative counts must not push an app down.
+        let mail = app("Mail")
+        let maps = app("Maps")
+        let huge = AppSearch.rank([mail, maps], query: "ma", usage: [maps.id: .max])
+        #expect(huge.first == maps)
+        let negative = AppSearch.rank([mail, maps], query: "ma", usage: [mail.id: .min])
+        #expect(negative.map(\.name) == ["Mail", "Maps"])
     }
 }

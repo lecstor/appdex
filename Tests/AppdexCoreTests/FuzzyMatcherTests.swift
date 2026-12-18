@@ -45,9 +45,17 @@ import Testing
         #expect(tp != nil && tp! >= 7_000)
     }
 
-    @Test func punctuationInQueryStillFuzzyMatches() {
-        #expect(FuzzyMatcher.score(query: "xc-b", candidate: "Xcode-beta") != nil)
-        #expect(FuzzyMatcher.score(query: "c++b", candidate: "C++ Builder") != nil)
+    /// Scores in the fuzzy (subsequence) tier, below substring hits.
+    private let fuzzyTier = 1..<6_000
+
+    @Test func punctuationInQueryStillFuzzyMatches() throws {
+        // Neither query is a prefix, word prefix, initials or substring of its
+        // candidate, so these only match because punctuation is stripped for
+        // the fuzzy tier.
+        let xcode = try #require(FuzzyMatcher.score(query: "xc-b", candidate: "Xcode-beta"))
+        let builder = try #require(FuzzyMatcher.score(query: "c+b", candidate: "C++ Builder"))
+        #expect(fuzzyTier.contains(xcode))
+        #expect(fuzzyTier.contains(builder))
         // Punctuation-only queries don't match everything.
         #expect(FuzzyMatcher.score(query: "--", candidate: "Safari") == nil)
         // "c+" must not degrade to a fuzzy "c" that matches nearly everything...
@@ -68,9 +76,23 @@ import Testing
     }
 
     @Test func fuzzyPrefersWordStartsAndRuns() throws {
-        // "gc" hits word starts in "Google Chrome" but only scattered letters elsewhere.
-        let wordStarts = try #require(FuzzyMatcher.score(query: "gochr", candidate: "Google Chrome"))
-        let scattered = try #require(FuzzyMatcher.score(query: "gochr", candidate: "Gobble Cheese Roller"))
-        #expect(wordStarts > scattered)
+        // Same length (13), so the length penalty is equal and only structure
+        // differs: "Google Chrome" has word starts G/C and runs "go"/"chr";
+        // the decoy has the same letters scattered mid-word.
+        let structured = try #require(FuzzyMatcher.score(query: "gochr", candidate: "Google Chrome"))
+        let scattered = try #require(FuzzyMatcher.score(query: "gochr", candidate: "Xgxoxcxhxrxxx"))
+        #expect(fuzzyTier.contains(structured) && fuzzyTier.contains(scattered))
+        #expect(structured - scattered >= 100)
+    }
+
+    @Test func hugeNamesStayFast() {
+        // An Info.plist can declare a name of any length; fuzzy scoring is
+        // O(query × name²) and runs per keystroke, so it must be bounded.
+        let name = String(repeating: "a", count: 100_000) + "b"
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            _ = FuzzyMatcher.score(query: "abcdefghijklmnopq", candidate: name)
+        }
+        #expect(elapsed < .milliseconds(500))
     }
 }

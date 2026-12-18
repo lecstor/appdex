@@ -26,7 +26,8 @@ enum KeyNames {
 
     /// The character the key produces with no modifiers on the current layout.
     private static func translate(_ keyCode: UInt32) -> String? {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+        guard let virtualKey = UInt16(exactly: keyCode),
+              let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let dataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
         else { return nil }
         let data = Unmanaged<CFData>.fromOpaque(dataPtr).takeUnretainedValue() as Data
@@ -37,7 +38,7 @@ enum KeyNames {
         let status = data.withUnsafeBytes { raw -> OSStatus in
             guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
             return UCKeyTranslate(
-                layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                layout, virtualKey, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
                 OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeyState, chars.count, &length, &chars)
         }
         guard status == noErr, length > 0 else { return nil }

@@ -20,8 +20,10 @@ public enum AppSearch {
                 }
                 .max()
             guard let best else { return nil }
-            let launches = usage[app.id] ?? 0
-            return (app, best + min(launches * 15, 300))
+            // Clamp before multiplying: stored counts are user-editable and
+            // `launches * 15` would trap on overflow.
+            let launches = min(max(usage[app.id] ?? 0, 0), 20)
+            return (app, best + launches * 15)
         }
 
         return scored.sorted { lhs, rhs in

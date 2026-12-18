@@ -49,6 +49,12 @@ import Testing
         #expect(subtitles[c.id] == "~/Applications")
     }
 
+    @Test func defaultFolderNameStripsLocalized() {
+        #expect(AppDisambiguator.folderName("/Users/me/Applications/Chrome Apps.localized") == "Chrome Apps")
+        #expect(AppDisambiguator.folderName("/Applications") == "Applications")
+        #expect(AppDisambiguator.folderName("/Applications/Utilities/") == "Utilities")
+    }
+
     @Test func abbreviateOnlyMatchesWholeHomeComponent() {
         #expect(AppDisambiguator.abbreviate("/Users/me", home: "/Users/me") == "~")
         #expect(AppDisambiguator.abbreviate("/Users/me/Apps", home: "/Users/me") == "~/Apps")

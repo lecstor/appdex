@@ -139,6 +139,9 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if model.isRecording { stopRecording() }
+        // Errors describe the last attempt; don't show them stale next time
+        // (the login state may have been fixed in System Settings since).
         model.shortcutError = nil
+        model.loginError = nil
     }
 }

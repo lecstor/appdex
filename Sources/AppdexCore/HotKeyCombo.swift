@@ -86,7 +86,9 @@ public struct HotKeyCombo: Equatable, Sendable {
 
     public static func load(from defaults: UserDefaults) -> HotKeyCombo {
         guard let code = (defaults.object(forKey: defaultsKeyCode) as? Int).flatMap({ UInt32(exactly: $0) }),
-              let mods = (defaults.object(forKey: defaultsModifiers) as? Int).flatMap({ UInt32(exactly: $0) })
+              let mods = (defaults.object(forKey: defaultsModifiers) as? Int).flatMap({ UInt32(exactly: $0) }),
+              // Virtual key codes are 16-bit (UCKeyTranslate takes a UInt16).
+              code <= UInt32(UInt16.max)
         else { return .default }
         let combo = HotKeyCombo(keyCode: code, modifiers: Modifiers(carbonFlags: mods))
         return combo.isValid ? combo : .default

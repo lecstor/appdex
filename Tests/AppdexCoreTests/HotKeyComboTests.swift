@@ -54,6 +54,11 @@ import Testing
         defaults.set(2048, forKey: "hotKeyModifiers")
         #expect(HotKeyCombo.load(from: defaults) == .default)
 
+        // Key codes beyond 16 bits used to crash Settings (UInt16 conversion).
+        defaults.set(70_000, forKey: "hotKeyCode")
+        defaults.set(2048, forKey: "hotKeyModifiers")
+        #expect(HotKeyCombo.load(from: defaults) == .default)
+
         // A stored shortcut with no real modifier is rejected too.
         defaults.set(40, forKey: "hotKeyCode")
         defaults.set(0, forKey: "hotKeyModifiers")

@@ -16,7 +16,7 @@ public enum AppDisambiguator {
     public static func subtitles(
         for apps: [AppEntry],
         homeDirectory: String = NSHomeDirectory(),
-        folderDisplayName: (String) -> String = { FileManager.default.displayName(atPath: $0) }
+        folderDisplayName: (String) -> String = AppDisambiguator.folderName
     ) -> [String: String] {
         let groups = Dictionary(grouping: apps) { $0.name.lowercased() }
         var result: [String: String] = [:]
@@ -41,6 +41,14 @@ public enum AppDisambiguator {
             }
         }
         return result
+    }
+
+    /// Finder-style folder name without LaunchServices (which can stall):
+    /// the last path component, minus a `.localized` suffix.
+    /// "Chrome Apps.localized" -> "Chrome Apps".
+    public static func folderName(_ path: String) -> String {
+        let last = (path as NSString).lastPathComponent
+        return last.hasSuffix(".localized") ? String(last.dropLast(".localized".count)) : last
     }
 
     static func abbreviate(_ path: String, home: String) -> String {
