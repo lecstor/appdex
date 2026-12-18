@@ -14,7 +14,7 @@ Appdex reads the application folders directly instead:
   `InfoPlist.loctable`, in your language), or the file name if you renamed
   the app. LaunchServices isn't asked, because its name lookups can stall.
 
-Folders scanned (up to 3 levels deep; it never looks inside `.app` bundles):
+Folders scanned (up to 5 levels deep; it never looks inside `.app` bundles):
 `/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications`,
 `~/Applications`.
 

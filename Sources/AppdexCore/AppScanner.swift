@@ -23,7 +23,12 @@ public struct AppScanner: Sendable {
     /// never descended into).
     public var maxDepth: Int
 
-    public init(roots: [URL] = AppScanner.defaultRoots, maxDepth: Int = 3) {
+    /// Vendor suites nest deeply, e.g.
+    /// `/Applications/Canon Utilities/EOS Utility/EU3/EOS Utility 3.app` is at
+    /// level 4, which the original limit of 3 never reached.
+    public static let defaultMaxDepth = 5
+
+    public init(roots: [URL] = AppScanner.defaultRoots, maxDepth: Int = AppScanner.defaultMaxDepth) {
         self.roots = roots
         self.maxDepth = maxDepth
     }

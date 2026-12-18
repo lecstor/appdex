@@ -47,6 +47,18 @@ import Testing
         #expect(names == ["Terminalish", "Host"])
     }
 
+    @Test func defaultDepthReachesNestedVendorSuites() throws {
+        // Mirrors /Applications/Canon Utilities/EOS Utility/EU3/EOS Utility 3.app
+        // (level 4), plus one level deeper still.
+        let box = try Sandbox()
+        try box.makeApp("Canon Utilities/EOS Utility/EU3/EOS Utility 3.app")
+        try box.makeApp("a/b/c/d/Level5.app")
+        try box.makeApp("a/b/c/d/e/Level6.app")
+
+        let names = Set(AppScanner(roots: [box.root]).scan().map(\.name))
+        #expect(names == ["EOS Utility 3", "Level5"])
+    }
+
     @Test func respectsMaxDepth() throws {
         let box = try Sandbox()
         try box.makeApp("a/b/c/d/Deep.app")
